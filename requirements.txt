@@ -1,0 +1,5 @@
+deface==1.5.0
+imageio==2.38.2
+imageio-ffmpeg==0.8.1
+numpy==2.5.5
+opencv-python==5.1.0.95

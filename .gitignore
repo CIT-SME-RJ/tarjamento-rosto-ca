@@ -1,0 +1,23 @@
+# Ambiente virtual / Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# NUNCA versionar vídeos, imagens ou registros (dados pessoais de crianças - LGPD/ECA)
+entrada/*
+saida/*
+!entrada/.gitkeep
+!saida/.gitkeep
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.m4v
+*.wmv
+*.webm
+*.3gp
+*.jpg
+*.jpeg
+*.png
+*.csv
