@@ -24,6 +24,16 @@ DESCRICAO_EFEITO = {
     "mosaico": "Quadradinhos (pixelização). Aceitável, desde que os blocos sejam grandes.",
     "blur": "Desfoque forte. Use intensidade alta: desfoque leve pode ser revertido.",
 }
+POSICOES_MARCA = {  # rótulo na tela -> valor do script
+    "Em cima, à esquerda": "superior-esquerda", "Em cima, no centro": "superior-centro",
+    "Em cima, à direita": "superior-direita", "No meio, à esquerda": "centro-esquerda",
+    "No centro": "centro", "No meio, à direita": "centro-direita",
+    "Embaixo, à esquerda": "inferior-esquerda", "Embaixo, no centro": "inferior-centro",
+    "Embaixo, à direita": "inferior-direita",
+    "Na diagonal (um texto grande)": "diagonal",
+    "Na diagonal, repetido no vídeo todo": "diagonal-repetida",
+}
+TAMANHOS_MARCA = {"Pequeno": "pequeno", "Médio": "medio", "Grande": "grande"}
 DESCRICAO_AUDIO = {
     "remover": "O vídeo final fica sem som. É o mais seguro.",
     "manter": "Mantém o som original. Atenção: nomes de alunos falados ficarão audíveis.",
@@ -49,6 +59,10 @@ class App(tk.Tk):
         self.var_margem = tk.DoubleVar(value=1.3)
         self.var_sobrescrever = tk.BooleanVar(value=False)
         self.var_bordas = tk.BooleanVar(value=True)
+        self.var_marca = tk.StringVar(value="")
+        self.var_marca_pos = tk.StringVar(value="Embaixo, à direita")
+        self.var_marca_tam = tk.StringVar(value="Médio")
+        self.var_marca_op = tk.IntVar(value=70)
         self.referencias = []  # assinaturas do rosto a não tarjar (só em memória)
         self.miniaturas_ref = []  # recortes dos rostos escolhidos, para mostrar (só em memória)
         self.reconhecedor = None
@@ -155,9 +169,33 @@ class App(tk.Tk):
                   ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self._atualizar_excecao()
 
+        # Marca d'água
+        f = ttk.LabelFrame(raiz, text="5. Marca d'água em texto (opcional)", padding=8)
+        f.grid(row=4, column=0, sticky="ew", **pad)
+        f.columnconfigure(1, weight=1)
+        ttk.Label(f, text="Texto:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(f, textvariable=self.var_marca).grid(row=0, column=1, columnspan=5,
+                                                       sticky="ew", padx=6)
+        linha = ttk.Frame(f)
+        linha.grid(row=1, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        ttk.Label(linha, text="Posição:").pack(side="left")
+        ttk.Combobox(linha, textvariable=self.var_marca_pos, state="readonly", width=32,
+                     values=list(POSICOES_MARCA)).pack(side="left", padx=(4, 12))
+        ttk.Label(linha, text="Tamanho:").pack(side="left")
+        ttk.Combobox(linha, textvariable=self.var_marca_tam, state="readonly", width=8,
+                     values=list(TAMANHOS_MARCA)).pack(side="left", padx=(4, 12))
+        ttk.Label(linha, text="Opacidade (%):").pack(side="left")
+        ttk.Spinbox(linha, from_=10, to=100, increment=10, width=5, state="readonly",
+                    textvariable=self.var_marca_op).pack(side="left", padx=(4, 12))
+        ttk.Button(linha, text="Ver prévia...", command=self._previa_marca).pack(side="left")
+        ttk.Label(f, foreground="#555", wraplength=580,
+                  text="Deixe o texto em branco para não usar. Não escreva nomes de alunos "
+                       "nem da escola na marca d'água."
+                  ).grid(row=2, column=0, columnspan=6, sticky="w", pady=(4, 0))
+
         # Execução
         f = ttk.Frame(raiz)
-        f.grid(row=4, column=0, sticky="ew", **pad)
+        f.grid(row=5, column=0, sticky="ew", **pad)
         f.columnconfigure(0, weight=1)
         ttk.Checkbutton(f, text="Refazer vídeos que já foram tratados",
                         variable=self.var_sobrescrever).grid(row=0, column=0, sticky="w")
@@ -167,18 +205,62 @@ class App(tk.Tk):
         self.btn_abrir.grid(row=0, column=2, sticky="e", padx=(6, 0))
 
         self.barra = ttk.Progressbar(raiz, maximum=1000)
-        self.barra.grid(row=5, column=0, sticky="ew", **pad)
+        self.barra.grid(row=6, column=0, sticky="ew", **pad)
         self.lbl_status = ttk.Label(raiz, text="Pronto.")
-        self.lbl_status.grid(row=6, column=0, sticky="w", **pad)
+        self.lbl_status.grid(row=7, column=0, sticky="w", **pad)
 
-        self.log = tk.Text(raiz, height=7, state="disabled", wrap="word")
-        self.log.grid(row=7, column=0, sticky="nsew", **pad)
-        raiz.rowconfigure(7, weight=1)
+        self.log = tk.Text(raiz, height=4, state="disabled", wrap="word")
+        self.log.grid(row=8, column=0, sticky="nsew", **pad)
+        raiz.rowconfigure(8, weight=1)
 
         ttk.Label(raiz, wraplength=600, foreground="#a33",
                   text="Lembrete: a detecção automática pode falhar. Uma segunda pessoa deve "
                        "revisar o vídeo quadro a quadro antes de qualquer uso."
-                  ).grid(row=8, column=0, sticky="w", **pad)
+                  ).grid(row=9, column=0, sticky="w", **pad)
+
+    # ------------------------------------------------------------------ marca d'água
+
+    def _opcoes_marca(self) -> dict:
+        return {"marca_texto": self.var_marca.get().strip(),
+                "marca_posicao": POSICOES_MARCA[self.var_marca_pos.get()],
+                "marca_tamanho": TAMANHOS_MARCA[self.var_marca_tam.get()],
+                "marca_opacidade": int(self.var_marca_op.get())}
+
+    def _previa_marca(self):
+        """Mostra a marca d'água sobre um quadro preto do tamanho do primeiro vídeo
+        (sem imagem do vídeo, para não exibir rostos sem tarja)."""
+        from PIL import Image, ImageTk
+        op = self._opcoes_marca()
+        if not op["marca_texto"]:
+            messagebox.showinfo("Marca d'água", "Escreva o texto da marca d'água primeiro.")
+            return
+        larg, alt = 1280, 720
+        pasta = Path(self.var_entrada.get())
+        videos = sorted(v for v in pasta.iterdir()
+                        if v.is_file() and v.suffix.lower() in tr.EXTENSOES_VIDEO)             if pasta.is_dir() else []
+        if videos:
+            try:
+                leitor = tr.imageio.get_reader(str(videos[0]))
+                larg, alt = leitor.get_meta_data()["size"]
+                leitor.close()
+            except Exception:
+                pass
+        quadro = tr.np.full((alt, larg, 3), 90, dtype=tr.np.uint8)
+        tr.aplicar_marca(quadro, tr.preparar_marca(op["marca_texto"], larg, alt,
+                                                   op["marca_posicao"], op["marca_tamanho"],
+                                                   op["marca_opacidade"]))
+        escala = min(480 / larg, 480 / alt)
+        img = Image.fromarray(quadro).resize((int(larg * escala), int(alt * escala)))
+        janela = tk.Toplevel(self)
+        janela.title("Prévia da marca d'água")
+        janela.transient(self)
+        foto = ImageTk.PhotoImage(img)
+        rotulo = ttk.Label(janela, image=foto)
+        rotulo.image = foto
+        rotulo.pack(padx=8, pady=8)
+        ttk.Label(janela, foreground="#555",
+                  text=f"Formato do vídeo: {larg} x {alt}. O fundo cinza representa o vídeo."
+                  ).pack(padx=8, pady=(0, 8))
 
     # ------------------------------------------------------------------ exceção
 
@@ -309,6 +391,7 @@ class App(tk.Tk):
             audio=self.var_audio.get(),
             referencias=list(self.referencias),
             limiar_excecao=tr.LIMIAR_EXCECAO,
+            **self._opcoes_marca(),
         )
         if args.referencias and not messagebox.askyesno(
                 "Confirmar rosto sem tarja",

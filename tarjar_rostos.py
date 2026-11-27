@@ -415,6 +415,125 @@ def aplicar_efeito(quadro, caixa, efeito, forma, intensidade):
         roi[mascara > 0] = tratado[mascara > 0]
 
 
+# --------------------------------------------------------------------------- marca d'água
+
+POSICOES_MARCA = ["superior-esquerda", "superior-centro", "superior-direita",
+                  "centro-esquerda", "centro", "centro-direita",
+                  "inferior-esquerda", "inferior-centro", "inferior-direita",
+                  "diagonal",            # um texto grande cruzando o vídeo de canto a canto
+                  "diagonal-repetida"]   # o texto repetido em faixas diagonais no vídeo todo
+# altura das letras, em fração do menor lado do vídeo (funciona em vídeo em pé ou deitado)
+TAMANHOS_MARCA = {"pequeno": 0.035, "medio": 0.055, "grande": 0.09}
+# "diagonal": comprimento do texto, em fração da diagonal do vídeo
+TAMANHOS_DIAGONAL = {"pequeno": 0.5, "medio": 0.7, "grande": 0.9}
+FONTES_MARCA = ["arialbd.ttf", "arial.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"]
+
+
+def _fonte_marca(px: int):
+    from PIL import ImageFont
+    for nome in FONTES_MARCA:
+        try:
+            return ImageFont.truetype(nome, px)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=px)
+
+
+def _texto_rgba(texto: str, px: int):
+    """Texto branco com contorno preto (legível em qualquer fundo), recortado justo."""
+    from PIL import Image, ImageDraw
+    fonte = _fonte_marca(px)
+    contorno = max(1, px // 12)
+    caixa = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox(
+        (0, 0), texto, font=fonte, stroke_width=contorno)
+    img = Image.new("RGBA", (caixa[2] - caixa[0], caixa[3] - caixa[1]), (0, 0, 0, 0))
+    ImageDraw.Draw(img).text((-caixa[0], -caixa[1]), texto, font=fonte, fill=(255, 255, 255, 255),
+                             stroke_width=contorno, stroke_fill=(0, 0, 0, 255))
+    return img
+
+
+def _marca_diagonal(texto, larg, alt, tamanho, repetida):
+    """Imagem RGBA do tamanho do quadro com o texto na diagonal (único ou repetido)."""
+    import math
+    from PIL import Image
+    diagonal = math.hypot(larg, alt)
+    angulo = math.degrees(math.atan2(alt, larg))  # de baixo-esquerda para cima-direita
+    if not repetida:
+        largura_100 = _texto_rgba(texto, 100).width
+        px = max(10, int(100 * diagonal * TAMANHOS_DIAGONAL[tamanho] / largura_100))
+        img = _texto_rgba(texto, px).rotate(angulo, expand=True, resample=Image.BICUBIC)
+        x0, y0 = (img.width - larg) // 2, (img.height - alt) // 2
+        return img.crop((x0, y0, x0 + larg, y0 + alt))  # centraliza (fora da imagem = transparente)
+    # repetida: ladrilha o texto numa tela quadrada maior, gira e recorta o centro
+    angulo = min(angulo, 45.0)  # faixas muito inclinadas ficam difíceis de ler
+    px = max(10, round(min(larg, alt) * TAMANHOS_MARCA[tamanho]))
+    peca = _texto_rgba(texto, px)
+    passo_x, passo_y = peca.width + px * 2, peca.height * 3
+    lado = int(diagonal) + 2 * passo_x  # sobra para as linhas deslocadas e para o giro
+    grande = Image.new("RGBA", (lado, lado), (0, 0, 0, 0))
+    for n, y in enumerate(range(0, lado - peca.height, passo_y)):
+        desloc = (passo_x // 2) * (n % 2)  # linhas alternadas, como tijolos
+        for x in range(desloc, lado - peca.width, passo_x):
+            grande.alpha_composite(peca, (x, y))
+    grande = grande.rotate(angulo, resample=Image.BICUBIC)
+    x0, y0 = (lado - larg) // 2, (lado - alt) // 2
+    return grande.crop((x0, y0, x0 + larg, y0 + alt))
+
+
+def preparar_marca(texto, larg, alt, posicao="inferior-direita", tamanho="medio",
+                   opacidade=70):
+    """Desenha a marca d'água uma vez, para o tamanho de quadro larg x alt. Retorna o que
+    `aplicar_marca` precisa (só os pixels com texto), ou None se não houver texto."""
+    texto = (texto or "").strip()
+    if not texto:
+        return None
+    opac = max(0, min(100, opacidade)) / 100.0
+    if posicao.startswith("diagonal"):
+        rgba = np.asarray(_marca_diagonal(texto, larg, alt, tamanho,
+                                          posicao == "diagonal-repetida"), dtype=np.float32)
+        ys, xs = np.nonzero(rgba[:, :, 3])
+        if not len(xs):
+            return None
+        return _pixels_marca(rgba, 0, 0, larg, opac)
+
+    menor = min(larg, alt)
+    px = max(10, round(menor * TAMANHOS_MARCA[tamanho]))
+    margem = max(4, round(menor * 0.03))
+    img = _texto_rgba(texto, px)
+    if img.width > larg - 2 * margem and px > 10:  # texto longo: diminui até caber
+        px = max(10, int(px * (larg - 2 * margem) / img.width) - 1)
+        img = _texto_rgba(texto, px)
+    rgba = np.asarray(img, dtype=np.float32)
+    h, w = min(img.height, alt), min(img.width, larg)
+    rgba = rgba[:h, :w]
+
+    vertical, horizontal = posicao.split("-") if "-" in posicao else ("centro", "centro")
+    x = {"esquerda": margem, "centro": (larg - w) // 2, "direita": larg - w - margem}[horizontal]
+    y = {"superior": margem, "centro": (alt - h) // 2, "inferior": alt - h - margem}[vertical]
+    x, y = max(0, min(x, larg - w)), max(0, min(y, alt - h))
+    return _pixels_marca(rgba, x, y, larg, opac)
+
+
+def _pixels_marca(rgba, x, y, larg, opac):
+    """Guarda só os pixels com texto: posição no quadro (índice linear), cor e transparência."""
+    ys, xs = np.nonzero(rgba[:, :, 3])
+    if not len(xs):
+        return None
+    pix = rgba[ys, xs]
+    return {"indices": (ys + y) * larg + (xs + x),
+            "cor": pix[:, :3],
+            "alfa": pix[:, 3:4] / 255.0 * opac}
+
+
+def aplicar_marca(quadro, marca) -> None:
+    """Mistura a marca d'água no quadro (que precisa ser contíguo na memória)."""
+    if marca is None:
+        return
+    plano = quadro.reshape(-1, quadro.shape[2])  # visão do mesmo quadro, sem cópia
+    i, alfa = marca["indices"], marca["alfa"]
+    plano[i] = (plano[i] * (1 - alfa) + marca["cor"] * alfa).astype(np.uint8)
+
+
 # --------------------------------------------------------------------------- processamento
 
 # Distorção de voz: deixa a voz mais grave (sem mudar a duração) e mistura cópias
@@ -534,6 +653,7 @@ def processar_video(entrada: Path, saida: Path, args, progresso=progresso_termin
             macro_block_size=2,  # não redimensiona o vídeo
             ffmpeg_params=["-crf", "18", "-preset", "medium"],
         )
+        marca = None
         for i, quadro in enumerate(leitor):
             if i >= n:
                 break
@@ -545,6 +665,12 @@ def processar_video(entrada: Path, saida: Path, args, progresso=progresso_termin
             for c in caixas:
                 aplicar_efeito(quadro, ampliar_caixa(c, args.mask_scale, larg, alt),
                                args.efeito, args.forma, args.intensidade)
+            if i == 0:
+                marca = preparar_marca(getattr(args, "marca_texto", ""), larg, alt,
+                                       getattr(args, "marca_posicao", "inferior-direita"),
+                                       getattr(args, "marca_tamanho", "medio"),
+                                       getattr(args, "marca_opacidade", 70))
+            aplicar_marca(quadro, marca)
             escritor.append_data(quadro)
             if i % 10 == 0:
                 progresso("Aplicando efeito", i, n)
@@ -591,6 +717,9 @@ def tratar_e_registrar(video: Path, pasta_out: Path, args,
         "excecao_rosto": (f"sim ({len(args.referencias)} referência(s))"
                           if getattr(args, "referencias", None) else "nao"),
         "quadros_com_rosto_sem_tarja": est["quadros_com_excecao"],
+        "marca_dagua": (f"{args.marca_texto.strip()} ({args.marca_posicao}, {args.marca_tamanho}, "
+                        f"{args.marca_opacidade}%)"
+                        if getattr(args, "marca_texto", "").strip() else "nao"),
         "revisado_por": "",  # preencher após a revisão independente
         "data_revisao": "",
         "prazo_eliminacao_original": "",
@@ -660,6 +789,14 @@ def main() -> None:
     p.add_argument("--limiar-excecao", type=float, default=LIMIAR_EXCECAO,
                    help=f"Semelhança mínima para não tarjar (padrão: {LIMIAR_EXCECAO}; "
                         f"mínimo permitido: {LIMIAR_EXCECAO_MINIMO}). Maior = mais seguro.")
+    p.add_argument("--marca-dagua", dest="marca_texto", metavar="TEXTO", default="",
+                   help='Texto escrito sobre o vídeo (ex.: "SME-Rio - uso interno")')
+    p.add_argument("--marca-posicao", choices=POSICOES_MARCA, default="inferior-direita",
+                   help="Onde fica a marca d'água (padrão: inferior-direita)")
+    p.add_argument("--marca-tamanho", choices=list(TAMANHOS_MARCA), default="medio",
+                   help="Tamanho da marca d'água (padrão: medio)")
+    p.add_argument("--marca-opacidade", type=int, default=70,
+                   help="Opacidade da marca d'água, de 10 a 100 (padrão: 70)")
     p.add_argument("--sobrescrever", action="store_true",
                    help="Reprocessa vídeos que já têm saída")
     args = p.parse_args()
@@ -689,7 +826,10 @@ def main() -> None:
         sys.exit(f"Nenhum vídeo encontrado em {pasta_in}")
 
     print(f"{len(videos)} vídeo(s) em {pasta_in}")
-    print(f"Efeito: {args.efeito} | forma: {args.forma} | áudio: {args.audio}\n")
+    args.marca_opacidade = max(10, min(100, args.marca_opacidade))
+    print(f"Efeito: {args.efeito} | forma: {args.forma} | áudio: {args.audio}"
+          + (f' | marca d\'água: "{args.marca_texto}" ({args.marca_posicao}, {args.marca_tamanho})'
+             if args.marca_texto.strip() else "") + "\n")
     registro = pasta_out / "registro_tarjamento.csv"
     ok, falhas = 0, []
 

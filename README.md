@@ -26,8 +26,10 @@ Dê dois cliques em **`abrir_app.bat`**. Na janela que abrir:
 3. Escolha o que fazer com o som: remover, manter ou distorcer a voz.
 4. (Opcional) Em **Escolher rosto...**, clique no rosto de quem **não** deve ser tarjado (veja
    [Rosto que não será tarjado](#rosto-que-não-será-tarjado)).
-5. Clique em **Tarjar vídeos** e acompanhe a barra de progresso.
-6. Clique em **Abrir pasta de resultado** para ver os vídeos prontos.
+5. (Opcional) Escreva o texto da **marca d'água** e escolha posição, tamanho e opacidade.
+   O botão **Ver prévia...** mostra como ela vai ficar.
+6. Clique em **Tarjar vídeos** e acompanhe a barra de progresso.
+7. Clique em **Abrir pasta de resultado** para ver os vídeos prontos.
 
 A janela (`app_tarjamento.py`) é feita com Tkinter, que já vem com o Python, e roda só no computador.
 
@@ -64,6 +66,10 @@ python tarjar_rostos.py
 | `--audio` | `remover` | `remover`, `manter` ou `distorcer` (veja abaixo). |
 | `--nao-tarjar FOTO...` | — | Foto(s) nítidas, de frente, de quem **não** deve ser tarjado (veja abaixo). |
 | `--limiar-excecao` | 0.5 | Semelhança mínima para não tarjar. Maior = mais seguro. Mínimo permitido: 0.4. |
+| `--marca-dagua TEXTO` | — | Escreve um texto sobre o vídeo (veja abaixo). |
+| `--marca-posicao` | `inferior-direita` | Onde fica a marca d'água. |
+| `--marca-tamanho` | `medio` | `pequeno`, `medio` ou `grande`. |
+| `--marca-opacidade` | 70 | De 10 (quase transparente) a 100 (sólida). |
 | `-o PASTA` | `saida/` | Pasta de saída. |
 
 Também é possível apontar para outra pasta: `python tarjar_rostos.py "C:\videos" -o "C:\videos_tratados"`.
@@ -75,6 +81,35 @@ Também é possível apontar para outra pasta: `python tarjar_rostos.py "C:\vide
 | `remover` (padrão) | O vídeo final fica sem som. É o mais seguro. |
 | `manter` | O som original é mantido. Nomes de alunos falados continuam audíveis. |
 | `distorcer` | A voz fica mais grave e com efeito de coro (várias vozes sobrepostas), com a mesma duração. **Não esconde nomes falados** e não impede totalmente o reconhecimento da voz. Se houver nomes, remova o áudio ou silencie esses trechos num editor. |
+
+### Marca d'água
+
+Escreve um texto em todos os quadros do vídeo, em branco com contorno preto (legível em fundo
+claro ou escuro). O tamanho acompanha o vídeo, em pé ou deitado, e um texto longo diminui
+sozinho para caber na largura.
+
+```powershell
+python tarjar_rostos.py --marca-dagua "Uso interno - SME-Rio" --marca-posicao superior-centro --marca-tamanho grande
+```
+
+Posições: `superior-esquerda`, `superior-centro`, `superior-direita`, `centro-esquerda`,
+`centro`, `centro-direita`, `inferior-esquerda`, `inferior-centro` e `inferior-direita`.
+
+Na diagonal:
+
+- `diagonal`: um texto grande cruzando o vídeo de canto a canto. O tamanho define quanto da
+  diagonal ele ocupa (pequeno 50%, médio 70%, grande 90%).
+- `diagonal-repetida`: o texto repetido em faixas diagonais sobre o vídeo todo. O tamanho
+  define a altura das letras.
+
+Na diagonal, uma opacidade entre 30 e 40 costuma marcar bem sem atrapalhar a visão do vídeo.
+
+```powershell
+python tarjar_rostos.py --marca-dagua "USO INTERNO" --marca-posicao diagonal-repetida --marca-opacidade 35
+```
+
+A marca d'água não substitui a tarja e não deve conter nomes de alunos ou outros dados pessoais.
+O texto usado fica registrado no CSV.
 
 ### Rosto que não será tarjado
 
@@ -123,7 +158,7 @@ Cuidados:
 3. **Persistência por rosto:** quando um rosto some (giro de cabeça, borrão), a última posição dele
    continua coberta por até 0,3 s. Quando um rosto aparece, a tarja começa um pouco antes.
 4. Se houver um rosto escolhido para não tarjar, deixa esse rosto livre quando reconhecido com segurança.
-5. Aplica o efeito escolhido e mantém a resolução original.
+5. Aplica o efeito escolhido (e a marca d'água, se houver) e mantém a resolução original.
 6. Remove, mantém ou distorce o áudio e apaga **todos os metadados** (local, aparelho, data de gravação).
 7. Registra no CSV: data, responsável, hashes do original e do resultado, parâmetros usados e
    campos para preencher a revisão e o prazo de eliminação do original.
