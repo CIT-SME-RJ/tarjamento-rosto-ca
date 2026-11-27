@@ -7,8 +7,11 @@ gravados em sala de aula" (SME-Rio, nov/2026):
   - detecção de rostos com o modelo do deface (CenterFace);
   - três efeitos: tarja sólida (recomendado pelo guia), mosaico/pixelização
     (aceitável) e desfoque forte;
-  - persistência temporal: em quadros onde o detector falha (giro de cabeça,
-    borrão de movimento), reaproveita a detecção mais próxima no tempo;
+  - reforço de bordas: detecta rostos cortados pela borda do vídeo;
+  - persistência por rosto: quando o detector perde um rosto por alguns quadros
+    (giro de cabeça, borrão), a última posição dele continua coberta;
+  - exceção opcional: um rosto escolhido (ex.: a professora) fica sem tarja
+    quando reconhecido com segurança; na dúvida, tarja;
   - áudio removido por padrão e metadados apagados do arquivo final;
   - registro em CSV de cada vídeo processado.
 
@@ -20,6 +23,7 @@ Uso:
     python tarjar_rostos.py --efeito blur           # desfoque forte
     python tarjar_rostos.py --forma elipse          # efeito em elipse em vez de retângulo
     python tarjar_rostos.py "C:\\videos" -o "C:\\videos_tarjados" --audio manter
+    python tarjar_rostos.py --nao-tarjar professora.jpg   # não tarja esse rosto
 
 ATENÇÃO: a detecção automática pode falhar em rostos de perfil, cobertos, muito
 pequenos ou borrados. O vídeo gerado PRECISA de revisão quadro a quadro por uma
@@ -87,18 +91,22 @@ def ampliar_caixa(caixa, escala, largura, altura):
 MOLDURA_BORDAS = 0.15  # moldura espelhada de 15% do maior lado do quadro
 
 
-def detectar(detector, quadro, thresh: float, reforco_bordas: bool) -> list:
+def detectar(detector, quadro, thresh: float, reforco_bordas: bool):
     """
-    Detecta rostos no quadro. Com `reforco_bordas`, roda uma segunda detecção com
-    uma moldura ESPELHADA em volta da imagem: a metade de um rosto cortado pela
-    borda é refletida e vira um rosto "inteiro", que o detector reconhece.
-    Dessas, só entram as que tocam a borda, têm boa parte visível no quadro
-    (descarta reflexos "fantasmas") e ainda não foram cobertas pela detecção normal.
+    Detecta rostos no quadro. Retorna (caixas, pontos): `pontos[i]` são os 5 pontos
+    do rosto i (olhos, nariz, cantos da boca) ou None quando não disponíveis.
+
+    Com `reforco_bordas`, roda uma segunda detecção com uma moldura ESPELHADA em
+    volta da imagem: a metade de um rosto cortado pela borda é refletida e vira um
+    rosto "inteiro", que o detector reconhece. Dessas, só entram as que tocam a
+    borda, têm boa parte visível no quadro (descarta reflexos "fantasmas") e ainda
+    não foram cobertas pela detecção normal.
     """
-    dets, _ = detector(quadro, threshold=thresh)
+    dets, lms = detector(quadro, threshold=thresh)
     caixas = [tuple(float(v) for v in d[:4]) for d in dets]
+    pontos = [np.asarray(l, dtype=np.float32) for l in lms]
     if not reforco_bordas:
-        return caixas
+        return caixas, pontos
 
     alt, larg = quadro.shape[:2]
     p = int(MOLDURA_BORDAS * max(alt, larg))
@@ -117,7 +125,210 @@ def detectar(detector, quadro, thresh: float, reforco_bordas: bool) -> list:
                 and max(c[2] - c[0], c[3] - c[1]) <= tamanho_max
                 and all(fracao_dentro(c, a) < 0.3 for a in caixas)):
             caixas.append(c)
-    return caixas
+            pontos.append(None)  # rosto cortado: não dá para reconhecer quem é
+    return caixas, pontos
+
+
+# --------------------------------------------------------------------------- exceção (rosto que NÃO será tarjado)
+#
+# Reconhecimento facial com o modelo SFace (OpenCV) + acompanhamento quadro a quadro.
+# Regra geral: NA DÚVIDA, TARJA.
+#   1. Cada rosto é seguido quadro a quadro numa "trilha", SÓ enquanto a ligação
+#      entre quadros vizinhos é inequívoca: caixas bem sobrepostas, tamanho parecido
+#      e nenhum outro rosto por perto. Se dois rostos se aproximam/cruzam, a trilha
+#      é encerrada.
+#   2. Um trecho da trilha só é liberado se tiver pelo menos 3 quadros em que o rosto
+#      foi reconhecido com segurança (semelhança >= limiar, rosto nítido e inteiro).
+#   3. A partir desses quadros, a liberação se estende pela trilha (ex.: quando a
+#      pessoa vira de lado, borra ou encosta na borda), até ALCANCE segundos.
+#   4. Se, no meio da trilha, aparece um rosto nítido claramente diferente
+#      (semelhança < VETO), a trilha é cortada ali.
+# As "assinaturas" dos rostos (dados biométricos) ficam só na memória: nunca são
+# salvas em arquivo.
+
+URL_MODELO_RECONHECIMENTO = ("https://github.com/opencv/opencv_zoo/raw/main/models/"
+                             "face_recognition_sface/face_recognition_sface_2021dec.onnx")
+SHA256_MODELO_RECONHECIMENTO = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+ARQUIVO_MODELO_RECONHECIMENTO = PASTA_SCRIPT / "modelos" / "face_recognition_sface_2021dec.onnx"
+
+LIMIAR_EXCECAO = 0.5          # semelhança mínima (cosseno) para considerar "a mesma pessoa"
+LIMIAR_EXCECAO_MINIMO = 0.4   # abaixo disso o risco de confundir pessoas é alto demais
+TAMANHO_MIN_VERIFICAVEL = 40  # px: rostos menores que isso não são verificáveis
+CONFIRMACOES_MIN_TRILHA = 3   # nº mínimo de quadros reconhecidos com segurança no trecho
+VETO_EXCECAO = 0.25           # rosto nítido abaixo disso: "não parece a pessoa" (2 seguidos cortam a trilha)
+VETO_FORTE = 0.15             # rosto nítido abaixo disso: "certamente outra pessoa" (1 já corta)
+ALCANCE_EXCECAO_S = 2.0       # até quantos segundos a liberação se estende a partir de um reconhecimento
+TRILHA_LACUNA = 3             # quadros que o detector pode "perder" o rosto sem encerrar a trilha
+TRILHA_IOU_MIN = 0.3          # sobreposição mínima entre caixas de quadros vizinhos
+TRILHA_IOU_MIN_LACUNA = 0.5   # idem, quando o detector perdeu o rosto por alguns quadros
+TRILHA_AMBIGUO = 0.15         # se outro rosto tiver sobreposição acima disso, a ligação é ambígua
+
+
+def obter_reconhecedor():
+    """Carrega o modelo de reconhecimento facial (baixa na primeira vez, ~37 MB)."""
+    arq = ARQUIVO_MODELO_RECONHECIMENTO
+    if not arq.exists():
+        import urllib.request
+        arq.parent.mkdir(parents=True, exist_ok=True)
+        tmp = arq.with_suffix(".baixando")
+        print(f"Baixando modelo de reconhecimento facial para {arq} ...")
+        urllib.request.urlretrieve(URL_MODELO_RECONHECIMENTO, tmp)
+        if sha256(tmp) != SHA256_MODELO_RECONHECIMENTO:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError("O modelo baixado não confere (hash diferente). Download cancelado.")
+        tmp.replace(arq)
+    elif sha256(arq) != SHA256_MODELO_RECONHECIMENTO:
+        raise RuntimeError(f"O arquivo do modelo foi alterado ou está corrompido: {arq}\n"
+                           "Apague-o para que seja baixado de novo.")
+    return cv2.FaceRecognizerSF.create(str(arq), "")
+
+
+def verificavel(caixa, largura, altura) -> bool:
+    """Dá para reconhecer quem é? Rostos pequenos ou encostados na borda: não."""
+    w, h = caixa[2] - caixa[0], caixa[3] - caixa[1]
+    m = 0.02
+    return (min(w, h) >= TAMANHO_MIN_VERIFICAVEL
+            and caixa[0] > m * largura and caixa[1] > m * altura
+            and caixa[2] < (1 - m) * largura and caixa[3] < (1 - m) * altura)
+
+
+def assinatura(reconhecedor, quadro_bgr, caixa, pontos):
+    """Vetor que representa o rosto (usado só para comparar; nunca é salvo)."""
+    p = np.asarray(pontos, dtype=np.float32).reshape(5, 2)
+    olhos = p[:2][np.argsort(p[:2, 0])]
+    boca = p[3:5][np.argsort(p[3:5, 0])]
+    linha = np.array([caixa[0], caixa[1], caixa[2] - caixa[0], caixa[3] - caixa[1],
+                      *olhos.ravel(), *p[2], *boca.ravel(), 1.0], dtype=np.float32)
+    return reconhecedor.feature(reconhecedor.alignCrop(quadro_bgr, linha)).copy()
+
+
+def semelhanca(reconhecedor, assin, referencias) -> float:
+    return max(float(reconhecedor.match(r, assin, cv2.FaceRecognizerSF_FR_COSINE))
+               for r in referencias)
+
+
+def rostos_para_escolha(quadro_rgb, detector, reconhecedor) -> list:
+    """Rostos de um quadro (ou foto) que podem ser escolhidos como referência."""
+    caixas, pontos = detectar(detector, quadro_rgb, 0.3, reforco_bordas=False)
+    alt, larg = quadro_rgb.shape[:2]
+    bgr = cv2.cvtColor(quadro_rgb, cv2.COLOR_RGB2BGR)
+    rostos = []
+    for c, p in zip(caixas, pontos):
+        ok = p is not None and verificavel(c, larg, alt)
+        rostos.append({"caixa": c, "verificavel": ok,
+                       "assinatura": assinatura(reconhecedor, bgr, c, p) if ok else None})
+    return rostos
+
+
+def referencias_de_fotos(caminhos) -> list:
+    """Uma assinatura por foto, a partir do maior rosto verificável de cada uma."""
+    detector = CenterFace(in_shape=None, backend="auto")
+    reconhecedor = obter_reconhecedor()
+    refs = []
+    for c in caminhos:
+        img = imageio.imread(str(c))
+        if img.ndim == 2:
+            img = np.stack([img] * 3, axis=-1)
+        img = np.ascontiguousarray(img[..., :3])
+        rostos = [r for r in rostos_para_escolha(img, detector, reconhecedor) if r["verificavel"]]
+        if not rostos:
+            raise RuntimeError(f"Nenhum rosto nítido encontrado na foto de referência: {c}")
+        maior = max(rostos, key=lambda r: (r["caixa"][2] - r["caixa"][0]) * (r["caixa"][3] - r["caixa"][1]))
+        refs.append(maior["assinatura"])
+    return refs
+
+
+def _iou(a, b) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    uniao = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / uniao if uniao > 0 else 0.0
+
+
+def _area(c) -> float:
+    return max(1e-6, (c[2] - c[0]) * (c[3] - c[1]))
+
+
+def montar_trilhas(deteccoes, com_pontos) -> list:
+    """
+    Acompanha cada rosto quadro a quadro. Retorna trilhas: listas de (quadro, índice).
+    Uma detecção só continua uma trilha se a ligação for INEQUÍVOCA: é a melhor
+    correspondência das duas partes, não há outro rosto disputando (sobreposição
+    > TRILHA_AMBIGUO) e o tamanho não muda bruscamente. Na dúvida, a trilha acaba.
+    Detecções do reforço de bordas (sem pontos do rosto) não entram em trilhas.
+    """
+    trilhas, abertas = [], []
+    for j in range(len(deteccoes)):
+        dets = [i for i, ok in enumerate(com_pontos[j]) if ok]
+        abertas = [t for t in abertas if j - trilhas[t][-1][0] <= TRILHA_LACUNA + 1]
+        sobrep = {(t, d): _iou(deteccoes[trilhas[t][-1][0]][trilhas[t][-1][1]], deteccoes[j][d])
+                  for t in abertas for d in dets}
+        ligadas, usadas, encerrar = set(), set(), set()
+        for d in dets:
+            cands = sorted(((sobrep[(t, d)], t) for t in abertas), reverse=True)
+            if not cands or cands[0][0] < TRILHA_IOU_MIN:
+                continue
+            valor, t = cands[0]
+            if j - trilhas[t][-1][0] > 1 and valor < TRILHA_IOU_MIN_LACUNA:
+                continue  # depois de quadros sem detecção, exige sobreposição maior
+            outra_trilha = cands[1][0] if len(cands) > 1 else 0.0
+            outro_rosto = max((sobrep[(t, d2)] for d2 in dets if d2 != d), default=0.0)
+            ultima = deteccoes[trilhas[t][-1][0]][trilhas[t][-1][1]]
+            razao = _area(deteccoes[j][d]) / _area(ultima)
+            if (outra_trilha >= TRILHA_AMBIGUO or outro_rosto >= TRILHA_AMBIGUO
+                    or not 0.5 <= razao <= 2.0 or t in ligadas):
+                encerrar.add(t)  # ligação duvidosa: não continua essa trilha
+                continue
+            trilhas[t].append((j, d))
+            ligadas.add(t)
+            usadas.add(d)
+        abertas = [t for t in abertas if t not in encerrar]
+        for d in dets:
+            if d not in usadas:
+                trilhas.append([(j, d)])
+                abertas.append(len(trilhas) - 1)
+    return trilhas
+
+
+def definir_isentos(deteccoes, com_pontos, semelhancas, limiar, alcance_quadros) -> list:
+    """
+    Decide, quadro a quadro, quais caixas NÃO serão tarjadas (ver regras no topo
+    desta seção). `semelhancas[j][i]` é None quando o rosto não é verificável.
+    """
+    isentos = [set() for _ in deteccoes]
+    for trilha in montar_trilhas(deteccoes, com_pontos):
+        # corta a trilha onde aparece um rosto nítido que NÃO é a pessoa:
+        # um quadro "certamente outra pessoa" ou dois seguidos "não parece a pessoa".
+        # Um quadro baixo isolado (ex.: no meio de um giro de cabeça) não corta,
+        # mas esse quadro em si continua tarjado.
+        trechos, atual, baixos_seguidos = [], [], 0
+        for (j, d) in trilha:
+            s = semelhancas[j][d]
+            baixo = s is not None and s < VETO_EXCECAO
+            baixos_seguidos = baixos_seguidos + 1 if baixo else (0 if s is not None else baixos_seguidos)
+            if baixo and (s < VETO_FORTE or baixos_seguidos >= 2):
+                if atual:
+                    trechos.append(atual)
+                atual = []
+            elif not baixo:
+                atual.append((j, d))
+        if atual:
+            trechos.append(atual)
+
+        for trecho in trechos:
+            reconhecidos = [j for (j, d) in trecho
+                            if semelhancas[j][d] is not None and semelhancas[j][d] >= limiar]
+            if len(reconhecidos) < CONFIRMACOES_MIN_TRILHA:
+                continue
+            for (j, d) in trecho:
+                c = deteccoes[j][d]
+                pequeno = min(c[2] - c[0], c[3] - c[1]) < TAMANHO_MIN_VERIFICAVEL
+                if pequeno and j not in reconhecidos:
+                    continue  # rosto pequeno só é liberado se ele mesmo for reconhecido
+                if min(abs(j - r) for r in reconhecidos) <= alcance_quadros:
+                    isentos[j].add(c)
+    return isentos
 
 
 # --------------------------------------------------------------------------- persistência
@@ -143,7 +354,7 @@ def preparar_persistencia(deteccoes):
     return perdidos, surgidos
 
 
-def caixas_do_quadro(deteccoes, perdidos, surgidos, i, k):
+def caixas_do_quadro(deteccoes, perdidos, surgidos, i, k, isentos=None):
     """
     Caixas a tarjar no quadro i:
       - as detecções do próprio quadro;
@@ -151,13 +362,16 @@ def caixas_do_quadro(deteccoes, perdidos, surgidos, i, k):
       - a PRIMEIRA posição de cada rosto que surge nos k quadros seguintes.
     Só as pontas de cada "trilha" são reaproveitadas, então as tarjas continuam
     do tamanho do rosto, sem somar todas as posições do intervalo.
+    Caixas em `isentos[j]` (rosto escolhido para não ser tarjado) ficam de fora.
     """
-    atuais = list(deteccoes[i])
+    livre = (lambda j, c: c in isentos[j]) if isentos else (lambda j, c: False)
+    atuais = [c for c in deteccoes[i] if not livre(i, c)]
     if k <= 0:
         return atuais
     n = len(deteccoes)
-    extras = [c for j in range(max(0, i - k), i) for c in perdidos[j]]
-    extras += [c for j in range(i + 1, min(n, i + k + 1)) for c in surgidos[j]]
+    extras = [c for j in range(max(0, i - k), i) for c in perdidos[j] if not livre(j, c)]
+    extras += [c for j in range(i + 1, min(n, i + k + 1)) for c in surgidos[j]
+               if not livre(j, c)]
     resultado = list(atuais)
     for c in extras:
         if all(fracao_dentro(c, a) < 0.8 for a in resultado):
@@ -273,17 +487,39 @@ def processar_video(entrada: Path, saida: Path, args, progresso=progresso_termin
     except Exception:
         total = 0
 
-    # 1a passada: detectar rostos em todos os quadros (guarda só as caixas)
+    # 1a passada: detectar rostos em todos os quadros (guarda só as caixas) e,
+    # se houver rosto escolhido para não tarjar, comparar cada rosto com ele
+    referencias = getattr(args, "referencias", None) or []
+    limiar = max(LIMIAR_EXCECAO_MINIMO, getattr(args, "limiar_excecao", LIMIAR_EXCECAO))
+    reconhecedor = obter_reconhecedor() if referencias else None
     detector = CenterFace(in_shape=None, backend="auto")
-    deteccoes = []
+    deteccoes, com_pontos, semelhancas = [], [], []
     for i, quadro in enumerate(leitor):
-        deteccoes.append(detectar(detector, quadro, args.thresh, args.reforco_bordas))
+        caixas, pontos = detectar(detector, quadro, args.thresh, args.reforco_bordas)
+        deteccoes.append(caixas)
+        com_pontos.append([p is not None for p in pontos])
+        if reconhecedor is not None:
+            alt, larg = quadro.shape[:2]
+            bgr, sims = None, []
+            for c, p in zip(caixas, pontos):
+                if p is None or not verificavel(c, larg, alt):
+                    sims.append(None)  # não verificável -> será tarjado
+                    continue
+                if bgr is None:
+                    bgr = cv2.cvtColor(quadro, cv2.COLOR_RGB2BGR)
+                sims.append(semelhanca(reconhecedor, assinatura(reconhecedor, bgr, c, p),
+                                       referencias))
+            semelhancas.append(sims)
         if i % 10 == 0:
             progresso("Detectando rostos", i, total)
     leitor.close()
     n = len(deteccoes)
     progresso("Detectando rostos", n, n)
 
+    isentos = (definir_isentos(deteccoes, com_pontos, semelhancas, limiar,
+                               round(ALCANCE_EXCECAO_S * fps))
+               if reconhecedor else None)
+    deteccoes_isentas = sum(len(s) for s in isentos) if isentos else 0
     k = max(0, round(args.persistencia * fps))
     perdidos, surgidos = preparar_persistencia(deteccoes)
     sem_deteccao = sum(1 for d in deteccoes if not d)
@@ -303,7 +539,7 @@ def processar_video(entrada: Path, saida: Path, args, progresso=progresso_termin
                 break
             quadro = np.ascontiguousarray(quadro)
             alt, larg = quadro.shape[:2]
-            caixas = caixas_do_quadro(deteccoes, perdidos, surgidos, i, k)
+            caixas = caixas_do_quadro(deteccoes, perdidos, surgidos, i, k, isentos)
             if not caixas:
                 sem_efeito += 1
             for c in caixas:
@@ -318,7 +554,9 @@ def processar_video(entrada: Path, saida: Path, args, progresso=progresso_termin
 
         finalizar_arquivo(video_tmp, entrada, saida, args.audio)
 
-    return {"quadros": n, "sem_deteccao": sem_deteccao, "sem_efeito": sem_efeito}
+    return {"quadros": n, "sem_deteccao": sem_deteccao, "sem_efeito": sem_efeito,
+            "deteccoes_isentas": deteccoes_isentas,
+            "quadros_com_excecao": sum(1 for s in isentos if s) if isentos else 0}
 
 
 def nome_saida(video: Path, args) -> str:
@@ -350,6 +588,9 @@ def tratar_e_registrar(video: Path, pasta_out: Path, args,
         "audio": args.audio,
         "quadros": est["quadros"],
         "quadros_sem_efeito": est["sem_efeito"],
+        "excecao_rosto": (f"sim ({len(args.referencias)} referência(s))"
+                          if getattr(args, "referencias", None) else "nao"),
+        "quadros_com_rosto_sem_tarja": est["quadros_com_excecao"],
         "revisado_por": "",  # preencher após a revisão independente
         "data_revisao": "",
         "prazo_eliminacao_original": "",
@@ -413,11 +654,28 @@ def main() -> None:
     p.add_argument("--audio", choices=OPCOES_AUDIO, default="remover",
                    help="remover = sem áudio (padrão, mais seguro); manter = áudio original; "
                         "distorcer = altera a voz (NÃO esconde nomes falados)")
+    p.add_argument("--nao-tarjar", nargs="+", metavar="FOTO", default=None,
+                   help="Foto(s) do rosto de uma pessoa que NÃO deve ser tarjada "
+                        "(ex.: a professora). Use fotos nítidas, de frente.")
+    p.add_argument("--limiar-excecao", type=float, default=LIMIAR_EXCECAO,
+                   help=f"Semelhança mínima para não tarjar (padrão: {LIMIAR_EXCECAO}; "
+                        f"mínimo permitido: {LIMIAR_EXCECAO_MINIMO}). Maior = mais seguro.")
     p.add_argument("--sobrescrever", action="store_true",
                    help="Reprocessa vídeos que já têm saída")
     args = p.parse_args()
     if args.intensidade is None:
         args.intensidade = INTENSIDADE_PADRAO[args.efeito]
+    if args.limiar_excecao < LIMIAR_EXCECAO_MINIMO:
+        sys.exit(f"--limiar-excecao não pode ser menor que {LIMIAR_EXCECAO_MINIMO} "
+                 "(risco alto de deixar outra pessoa sem tarja).")
+    args.referencias = []
+    if args.nao_tarjar:
+        try:
+            args.referencias = referencias_de_fotos(args.nao_tarjar)
+        except Exception as e:
+            sys.exit(f"Erro nas fotos de referência: {e}")
+        print(f"Exceção: {len(args.referencias)} foto(s) de referência carregada(s). "
+              "Esse rosto não será tarjado quando reconhecido com segurança.")
 
     pasta_in = Path(args.pasta_entrada).resolve()
     pasta_out = Path(args.pasta_saida).resolve()
@@ -446,7 +704,11 @@ def main() -> None:
             est = tratar_e_registrar(video, pasta_out, args)
             print(f"    OK -> {est['arquivo']}")
             print(f"    Quadros: {est['quadros']} | sem detecção: {est['sem_deteccao']} "
-                  f"| sem nenhum efeito (revisar com atenção): {est['sem_efeito']}\n")
+                  f"| sem nenhum efeito (revisar com atenção): {est['sem_efeito']}")
+            if args.referencias:
+                print(f"    Rosto escolhido deixado sem tarja em {est['quadros_com_excecao']} "
+                      "quadro(s) (revisar com atenção)")
+            print()
             ok += 1
         except Exception as e:  # segue para o próximo vídeo
             print(f"\n    ERRO ao processar {video.name}: {e}\n")

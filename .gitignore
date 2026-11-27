@@ -21,3 +21,6 @@ saida/*
 *.jpeg
 *.png
 *.csv
+
+# Modelo de reconhecimento facial (baixado automaticamente, ~37 MB)
+modelos/

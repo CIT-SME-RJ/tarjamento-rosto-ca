@@ -24,8 +24,10 @@ Dê dois cliques em **`abrir_app.bat`**. Na janela que abrir:
 1. Escolha a pasta com os vídeos originais e a pasta onde o resultado será salvo.
 2. Escolha como esconder os rostos (tarja preta, quadradinhos ou desfoque) e o formato.
 3. Escolha o que fazer com o som: remover, manter ou distorcer a voz.
-4. Clique em **Tarjar vídeos** e acompanhe a barra de progresso.
-5. Clique em **Abrir pasta de resultado** para ver os vídeos prontos.
+4. (Opcional) Em **Escolher rosto...**, clique no rosto de quem **não** deve ser tarjado (veja
+   [Rosto que não será tarjado](#rosto-que-não-será-tarjado)).
+5. Clique em **Tarjar vídeos** e acompanhe a barra de progresso.
+6. Clique em **Abrir pasta de resultado** para ver os vídeos prontos.
 
 A janela (`app_tarjamento.py`) é feita com Tkinter, que já vem com o Python, e roda só no computador.
 
@@ -60,6 +62,8 @@ python tarjar_rostos.py
 | `--persistencia` | 0.3 | Segundos em que a tarja de um rosto é mantida quando ele some (giro de cabeça, borrão). |
 | `--sem-reforco-bordas` | (reforço ligado) | Desliga a detecção extra de rostos cortados nas bordas. Fica ~2x mais rápido, porém menos seguro. |
 | `--audio` | `remover` | `remover`, `manter` ou `distorcer` (veja abaixo). |
+| `--nao-tarjar FOTO...` | — | Foto(s) nítidas, de frente, de quem **não** deve ser tarjado (veja abaixo). |
+| `--limiar-excecao` | 0.5 | Semelhança mínima para não tarjar. Maior = mais seguro. Mínimo permitido: 0.4. |
 | `-o PASTA` | `saida/` | Pasta de saída. |
 
 Também é possível apontar para outra pasta: `python tarjar_rostos.py "C:\videos" -o "C:\videos_tratados"`.
@@ -72,6 +76,44 @@ Também é possível apontar para outra pasta: `python tarjar_rostos.py "C:\vide
 | `manter` | O som original é mantido. Nomes de alunos falados continuam audíveis. |
 | `distorcer` | A voz fica mais grave e com efeito de coro (várias vozes sobrepostas), com a mesma duração. **Não esconde nomes falados** e não impede totalmente o reconhecimento da voz. Se houver nomes, remova o áudio ou silencie esses trechos num editor. |
 
+### Rosto que não será tarjado
+
+É possível escolher o rosto de **um adulto que autorizou aparecer**, como a professora, para que
+ele fique sem tarja. Na janela, use **Escolher rosto...** e clique no rosto em um ou mais
+momentos do vídeo (ângulos diferentes ajudam). No terminal, use `--nao-tarjar foto.jpg`.
+
+Como funciona: um modelo de reconhecimento facial (SFace, do OpenCV) compara cada rosto do vídeo
+com o escolhido, e cada rosto é **acompanhado quadro a quadro** (sem internet, sem serviço externo).
+A regra é **"na dúvida, tarja"**:
+
+1. **Reconhecimento:** um trecho só é liberado se, em pelo menos 3 quadros, o rosto estiver
+   nítido e inteiro e for muito parecido com a referência (semelhança ≥ 0,5).
+2. **Acompanhamento:** a partir desses quadros, a liberação segue o mesmo rosto (por até 2 s)
+   quando ele vira de lado, borra ou encosta na borda, **desde que a ligação entre quadros
+   vizinhos seja inequívoca**. Se outro rosto se aproxima ou cruza, o tamanho muda bruscamente
+   ou o detector perde o rosto e ele reaparece em outro ponto, o acompanhamento é interrompido.
+3. **Corte:** se no caminho aparece um rosto nítido que não se parece com a pessoa (um quadro com
+   semelhança < 0,15, ou dois seguidos < 0,25), o acompanhamento é cortado ali.
+4. **Rostos pequenos** (no fundo da sala) nunca são liberados por acompanhamento.
+
+Mesmo assim, a pessoa escolhida pode ganhar tarja em alguns momentos (mão no rosto, giro rápido,
+quando passa perto de outra pessoa). É o lado seguro do erro.
+
+Cuidados:
+
+- **Dado biométrico (LGPD, art. 11):** a "assinatura" do rosto fica só na memória e nunca é salva
+  em arquivo. Ainda assim, tenha a concordância da pessoa e, na dúvida, consulte o Encarregado de
+  Dados.
+- **Teste antes com vídeos reais de sala de aula.** Modelos de reconhecimento costumam ser menos
+  precisos com rostos de crianças.
+- Escolha referências **nítidas e de frente**. Cada referência a mais aumenta um pouco a chance
+  de outra pessoa parecer semelhante. Nos testes, com 4 referências, outros adultos chegaram a
+  0,41 de semelhança (abaixo do limite de 0,5, mas mais perto).
+- Na revisão, confira com atenção os trechos em que a pessoa escolhida aparece perto de crianças.
+  O CSV registra quando a exceção foi usada e em quantos quadros.
+- O modelo (~37 MB) é baixado automaticamente na primeira vez para a pasta `modelos/`, que não
+  vai para o repositório. O script confere a integridade do arquivo (hash SHA-256).
+
 ## O que o script faz
 
 1. Detecta rostos em todos os quadros do vídeo.
@@ -80,9 +122,10 @@ Também é possível apontar para outra pasta: `python tarjar_rostos.py "C:\vide
    detector reconhece.
 3. **Persistência por rosto:** quando um rosto some (giro de cabeça, borrão), a última posição dele
    continua coberta por até 0,3 s. Quando um rosto aparece, a tarja começa um pouco antes.
-4. Aplica o efeito escolhido e mantém a resolução original.
-5. Remove, mantém ou distorce o áudio e apaga **todos os metadados** (local, aparelho, data de gravação).
-6. Registra no CSV: data, responsável, hashes do original e do resultado, parâmetros usados e
+4. Se houver um rosto escolhido para não tarjar, deixa esse rosto livre quando reconhecido com segurança.
+5. Aplica o efeito escolhido e mantém a resolução original.
+6. Remove, mantém ou distorce o áudio e apaga **todos os metadados** (local, aparelho, data de gravação).
+7. Registra no CSV: data, responsável, hashes do original e do resultado, parâmetros usados e
    campos para preencher a revisão e o prazo de eliminação do original.
 
 ## ⚠️ Limitações e cuidados
