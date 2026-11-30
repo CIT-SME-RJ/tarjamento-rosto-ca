@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import tarjar_rostos as tr
 
-PASTA_APP = Path(__file__).resolve().parent
+PASTA_APP = tr.PASTA_SCRIPT  # pasta do script ou do .exe
 
 DESCRICAO_EFEITO = {
     "tarja": "Retângulo preto sobre o rosto. É o mais seguro e o recomendado pelo guia da SME.",
@@ -649,5 +649,20 @@ class JanelaEscolha(tk.Toplevel):
         self.destroy()
 
 
-if __name__ == "__main__":
+def principal():
+    """Sem argumentos abre a janela. Com argumentos, roda como no terminal
+    (ex.: Tarjamento.exe pasta -o saida), útil para testar o executável."""
+    import sys
+    if len(sys.argv) > 1:
+        if sys.stdout is None:  # executável sem console: grava as mensagens num arquivo
+            sys.stdout = sys.stderr = open(PASTA_APP / "tarjamento_log.txt", "w",
+                                           encoding="utf-8", buffering=1)
+        tr.main()
+        return
+    for pasta in ("entrada", "saida"):
+        (PASTA_APP / pasta).mkdir(exist_ok=True)
     App().mainloop()
+
+
+if __name__ == "__main__":
+    principal()

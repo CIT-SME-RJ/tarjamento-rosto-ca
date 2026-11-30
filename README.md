@@ -33,6 +33,24 @@ Dê dois cliques em **`abrir_app.bat`**. Na janela que abrir:
 
 A janela (`app_tarjamento.py`) é feita com Tkinter, que já vem com o Python, e roda só no computador.
 
+## Executável (sem instalar Python)
+
+Para usar em computadores sem Python, gere a versão executável:
+
+1. Dê dois cliques em **`gerar_executavel.bat`**. Ele instala o PyInstaller no `.venv`, garante o
+   modelo de reconhecimento facial e cria a pasta **`dist\Tarjamento`** (~340 MB).
+2. Copie a pasta `dist\Tarjamento` **inteira** para o outro computador, de preferência por pen
+   drive ou pasta da rede. Ela inclui o arquivo `COMO_USAR.txt`.
+3. Lá, dê dois cliques em **`Tarjamento.exe`**.
+
+O executável funciona sem internet: os modelos de detecção e de reconhecimento já vão dentro da
+pasta. As pastas `entrada` e `saida` ficam ao lado do `.exe`. Como o programa não tem assinatura
+digital, o Windows pode mostrar "O Windows protegeu o computador". Nesse caso, clique em
+"Mais informações" e depois em "Executar assim mesmo". Se o antivírus bloquear, fale com a TI.
+
+O `.exe` também aceita as mesmas opções do terminal, por exemplo
+`Tarjamento.exe "C:\videos" -o "C:\videos_tratados" --efeito mosaico`.
+
 ## Uso pelo terminal
 
 1. Copie os vídeos para a pasta `entrada/`. Não mova o original: trabalhe com uma cópia.

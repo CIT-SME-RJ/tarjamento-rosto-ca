@@ -1,0 +1,15 @@
+TARJAMENTO DE ROSTOS EM VIDEOS
+==============================
+
+1. De dois cliques em Tarjamento.exe.
+   Se aparecer "O Windows protegeu o computador", clique em
+   "Mais informacoes" e depois em "Executar assim mesmo".
+2. Escolha a pasta com os videos originais (pode usar a pasta "entrada")
+   e a pasta onde o resultado sera salvo (pode usar a pasta "saida").
+3. Escolha as opcoes e clique em "Tarjar videos".
+
+- O programa funciona sem internet. Nenhum video sai do computador.
+- Mantenha todos os arquivos desta pasta juntos (a pasta _internal e necessaria).
+- A deteccao automatica pode falhar: uma segunda pessoa deve revisar
+  o video quadro a quadro antes de qualquer uso.
+- Duvidas sobre dados pessoais: Encarregado de Dados da SME-Rio.

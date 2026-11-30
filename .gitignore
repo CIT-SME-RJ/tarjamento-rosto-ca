@@ -24,3 +24,7 @@ saida/*
 
 # Modelo de reconhecimento facial (baixado automaticamente, ~37 MB)
 modelos/
+
+# executavel gerado (gerar_executavel.bat)
+build/
+dist/

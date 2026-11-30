@@ -50,7 +50,11 @@ except ImportError:
     sys.exit("Dependências ausentes. Rode:\n    pip install -r requirements.txt")
 
 EXTENSOES_VIDEO = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".wmv", ".webm", ".3gp"}
-PASTA_SCRIPT = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):  # executável (PyInstaller)
+    PASTA_SCRIPT = Path(sys.executable).resolve().parent  # entrada/, saida/ ficam ao lado do .exe
+    PASTA_RECURSOS = Path(sys._MEIPASS)                   # arquivos embutidos (modelos)
+else:
+    PASTA_SCRIPT = PASTA_RECURSOS = Path(__file__).resolve().parent
 
 
 # --------------------------------------------------------------------------- utilidades
@@ -149,7 +153,12 @@ def detectar(detector, quadro, thresh: float, reforco_bordas: bool):
 URL_MODELO_RECONHECIMENTO = ("https://github.com/opencv/opencv_zoo/raw/main/models/"
                              "face_recognition_sface/face_recognition_sface_2021dec.onnx")
 SHA256_MODELO_RECONHECIMENTO = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
-ARQUIVO_MODELO_RECONHECIMENTO = PASTA_SCRIPT / "modelos" / "face_recognition_sface_2021dec.onnx"
+_MODELO_RECONHECIMENTO = Path("modelos") / "face_recognition_sface_2021dec.onnx"
+# usa o modelo embutido no executável, se houver; senão, o da pasta modelos/ (baixado na 1ª vez)
+ARQUIVO_MODELO_RECONHECIMENTO = next(
+    (p / _MODELO_RECONHECIMENTO for p in (PASTA_RECURSOS, PASTA_SCRIPT)
+     if (p / _MODELO_RECONHECIMENTO).exists()),
+    PASTA_SCRIPT / _MODELO_RECONHECIMENTO)
 
 LIMIAR_EXCECAO = 0.5          # semelhança mínima (cosseno) para considerar "a mesma pessoa"
 LIMIAR_EXCECAO_MINIMO = 0.4   # abaixo disso o risco de confundir pessoas é alto demais
@@ -558,7 +567,8 @@ def progresso_terminal(etapa: str, atual: int, total: int) -> None:
 
 def _rodar_ffmpeg(cmd: list) -> None:
     """Roda o ffmpeg e, se falhar, levanta um erro com a mensagem do próprio ffmpeg."""
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))  # sem janela preta
     if r.returncode != 0:
         linhas = [l for l in (r.stderr or "").strip().splitlines() if l.strip()]
         detalhe = "\n".join(linhas[-4:]) or f"código {r.returncode}"
