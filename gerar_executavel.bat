@@ -9,6 +9,13 @@ if not exist ".venv\Scripts\python.exe" (
     pause
     exit /b 1
 )
+REM A pasta dist\Tarjamento e apagada e recriada. Nao deixa apagar videos por engano.
+dir /b /a-d "dist\Tarjamento\entrada" "dist\Tarjamento\saida" 2>nul | findstr . >nul && (
+    echo Ha arquivos em dist\Tarjamento\entrada ou dist\Tarjamento\saida.
+    echo A pasta dist\Tarjamento sera apagada e recriada. Mova esses arquivos antes.
+    pause
+    exit /b 1
+)
 ".venv\Scripts\python.exe" -m pip install -q pyinstaller==6.22.3 || goto erro
 
 REM Garante o modelo de reconhecimento facial (baixa e confere o hash, se faltar),

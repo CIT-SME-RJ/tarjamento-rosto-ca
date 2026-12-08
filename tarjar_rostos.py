@@ -340,6 +340,90 @@ def definir_isentos(deteccoes, com_pontos, semelhancas, limiar, alcance_quadros)
     return isentos
 
 
+MARCACAO_JANELA = 5     # a marcação procura o rosto clicado até 5 quadros antes/depois
+MARCACAO_IOU_MIN = 0.5  # sobreposição mínima entre a caixa clicada e a detecção
+
+
+def isentos_por_marcacao(deteccoes, com_pontos, marcacoes) -> tuple:
+    """
+    Marcação manual: uma pessoa clicou no rosto que NÃO deve ser tarjado em um ou mais
+    momentos do vídeo, olhando a imagem (sem reconhecimento facial; serve para rostos
+    pequenos). Cada clique libera a trilha inteira daquele rosto: o trecho, para trás e
+    para frente, em que ele é acompanhado quadro a quadro SEM DÚVIDA (ver montar_trilhas).
+    Quando outro rosto chega perto, o detector perde o rosto ou ele muda de lugar, a
+    trilha acaba e o rosto volta a ser tarjado até o próximo clique.
+    `marcacoes`: lista de (quadro, caixa). Retorna (isentos, nº de cliques encontrados).
+    """
+    n = len(deteccoes)
+    isentos = [set() for _ in range(n)]
+    if not marcacoes:
+        return isentos, 0
+    trilhas = montar_trilhas(deteccoes, com_pontos)
+    trilha_de = {pos: t for t, trilha in enumerate(trilhas) for pos in trilha}
+    encontradas = 0
+    for quadro, caixa in marcacoes:
+        # o quadro pedido pode diferir um pouco do lido no processamento (vídeo com
+        # taxa de quadros variável): procura a mesma caixa nos quadros vizinhos
+        candidatos = [(_iou(caixa, c) - 0.01 * abs(j - quadro), j, d)
+                      for j in range(max(0, quadro - MARCACAO_JANELA),
+                                     min(n, quadro + MARCACAO_JANELA + 1))
+                      for d, c in enumerate(deteccoes[j]) if com_pontos[j][d]
+                      and _iou(caixa, c) >= MARCACAO_IOU_MIN]
+        if not candidatos:
+            continue
+        _, j, d = max(candidatos)
+        encontradas += 1
+        for (jj, dd) in trilhas[trilha_de[(j, d)]]:
+            isentos[jj].add(deteccoes[jj][dd])
+    return isentos, encontradas
+
+
+def preparar_areas(areas, larg, alt) -> list:
+    """
+    Área sem tarja: regiões do vídeo desenhadas à mão (laço) em que NENHUM rosto é
+    tarjado, num intervalo de quadros. `areas`: lista de dicts com "pontos" (contorno,
+    em pixels do vídeo), "inicio" e "fim" (quadros, inclusive). Retorna máscaras prontas.
+    """
+    prontas = []
+    for a in areas or []:
+        if len(a.get("pontos", [])) < 3:
+            continue
+        mascara = np.zeros((alt, larg), np.uint8)
+        cv2.fillPoly(mascara, [np.array(a["pontos"], np.int32).reshape(-1, 1, 2)], 1)
+        prontas.append((int(a.get("inicio", 0)), int(a.get("fim", 10 ** 9)), mascara))
+    return prontas
+
+
+def na_area(caixa, i, areas_prontas) -> bool:
+    """O centro do rosto está dentro de alguma área sem tarja ativa no quadro i?"""
+    for inicio, fim, mascara in areas_prontas:
+        if inicio <= i <= fim:
+            alt, larg = mascara.shape
+            cx = min(larg - 1, max(0, int((caixa[0] + caixa[2]) / 2)))
+            cy = min(alt - 1, max(0, int((caixa[1] + caixa[3]) / 2)))
+            if mascara[cy, cx]:
+                return True
+    return False
+
+
+def tarjas_do_quadro(tarjas, i, larg, alt) -> list:
+    """
+    Tarja manual: retângulos desenhados à mão que SEMPRE recebem o efeito no intervalo de
+    quadros escolhido, haja rosto detectado ou não (para rostos que o detector não vê,
+    como de perfil). `tarjas`: lista de dicts com "caixa" (x1, y1, x2, y2 em pixels do
+    vídeo), "inicio" e "fim" (quadros, inclusive).
+    """
+    caixas = []
+    for t in tarjas or []:
+        if int(t.get("inicio", 0)) <= i <= int(t.get("fim", 10 ** 9)):
+            x1, y1, x2, y2 = t["caixa"]
+            x1, x2 = sorted((max(0, int(x1)), min(larg, int(round(x2)))))
+            y1, y2 = sorted((max(0, int(y1)), min(alt, int(round(y2)))))
+            if x2 - x1 >= 2 and y2 - y1 >= 2:
+                caixas.append((x1, y1, x2, y2))
+    return caixas
+
+
 # --------------------------------------------------------------------------- persistência
 
 def _continua(c, outras) -> bool:
@@ -603,7 +687,8 @@ def finalizar_arquivo(video_tmp: Path, original: Path, saida: Path, audio: str) 
                        f"Tente com o áudio removido.\n{erro}")
 
 
-def processar_video(entrada: Path, saida: Path, args, progresso=progresso_terminal) -> dict:
+def processar_video(entrada: Path, saida: Path, args, progresso=progresso_terminal,
+                    marcacoes=None, areas=None, tarjas=None) -> dict:
     """
     Trata um vídeo. `args` precisa ter: thresh, reforco_bordas, persistencia,
     mask_scale, efeito, forma, intensidade, audio. `progresso(etapa, atual, total)` é chamado durante
@@ -648,6 +733,10 @@ def processar_video(entrada: Path, saida: Path, args, progresso=progresso_termin
     isentos = (definir_isentos(deteccoes, com_pontos, semelhancas, limiar,
                                round(ALCANCE_EXCECAO_S * fps))
                if reconhecedor else None)
+    marcacoes_encontradas = 0
+    if marcacoes:  # rosto marcado à mão (cliques na janela de escolha)
+        manuais, marcacoes_encontradas = isentos_por_marcacao(deteccoes, com_pontos, marcacoes)
+        isentos = manuais if isentos is None else [a | b for a, b in zip(isentos, manuais)]
     deteccoes_isentas = sum(len(s) for s in isentos) if isentos else 0
     k = max(0, round(args.persistencia * fps))
     perdidos, surgidos = preparar_persistencia(deteccoes)
@@ -664,17 +753,30 @@ def processar_video(entrada: Path, saida: Path, args, progresso=progresso_termin
             ffmpeg_params=["-crf", "18", "-preset", "medium"],
         )
         marca = None
+        areas_prontas = None
+        quadros_com_area = 0
+        quadros_com_tarja_manual = 0
         for i, quadro in enumerate(leitor):
             if i >= n:
                 break
             quadro = np.ascontiguousarray(quadro)
             alt, larg = quadro.shape[:2]
             caixas = caixas_do_quadro(deteccoes, perdidos, surgidos, i, k, isentos)
-            if not caixas:
+            if areas:  # área sem tarja desenhada à mão: rostos com o centro dentro ficam livres
+                if areas_prontas is None:
+                    areas_prontas = preparar_areas(areas, larg, alt)
+                fora = [c for c in caixas if not na_area(c, i, areas_prontas)]
+                quadros_com_area += len(fora) < len(caixas)
+                caixas = fora
+            manuais = tarjas_do_quadro(tarjas, i, larg, alt)
+            quadros_com_tarja_manual += bool(manuais)
+            if not caixas and not manuais:
                 sem_efeito += 1
             for c in caixas:
                 aplicar_efeito(quadro, ampliar_caixa(c, args.mask_scale, larg, alt),
                                args.efeito, args.forma, args.intensidade)
+            for c in manuais:  # tarja manual: exatamente o retângulo desenhado
+                aplicar_efeito(quadro, c, args.efeito, "retangulo", args.intensidade)
             if i == 0:
                 marca = preparar_marca(getattr(args, "marca_texto", ""), larg, alt,
                                        getattr(args, "marca_posicao", "inferior-direita"),
@@ -692,7 +794,10 @@ def processar_video(entrada: Path, saida: Path, args, progresso=progresso_termin
 
     return {"quadros": n, "sem_deteccao": sem_deteccao, "sem_efeito": sem_efeito,
             "deteccoes_isentas": deteccoes_isentas,
-            "quadros_com_excecao": sum(1 for s in isentos if s) if isentos else 0}
+            "marcacoes": len(marcacoes or []), "marcacoes_encontradas": marcacoes_encontradas,
+            "quadros_com_excecao": sum(1 for s in isentos if s) if isentos else 0,
+            "areas": len(areas or []), "quadros_com_area": quadros_com_area,
+            "tarjas": len(tarjas or []), "quadros_com_tarja_manual": quadros_com_tarja_manual}
 
 
 def nome_saida(video: Path, args) -> str:
@@ -705,7 +810,10 @@ def tratar_e_registrar(video: Path, pasta_out: Path, args,
     """Processa um vídeo, salva em pasta_out e registra no CSV. Retorna caminho e estatísticas."""
     pasta_out.mkdir(parents=True, exist_ok=True)
     final = pasta_out / nome_saida(Path(nome_original or video.name), args)
-    est = processar_video(video, final, args, progresso)
+    marcacoes = (getattr(args, "marcacoes", None) or {}).get(nome_original or video.name, [])
+    areas = (getattr(args, "areas", None) or {}).get(nome_original or video.name, [])
+    tarjas = (getattr(args, "tarjas", None) or {}).get(nome_original or video.name, [])
+    est = processar_video(video, final, args, progresso, marcacoes, areas, tarjas)
     registrar(pasta_out / "registro_tarjamento.csv", {
         "data_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "responsavel_tarjamento": getpass.getuser(),
@@ -724,8 +832,11 @@ def tratar_e_registrar(video: Path, pasta_out: Path, args,
         "audio": args.audio,
         "quadros": est["quadros"],
         "quadros_sem_efeito": est["sem_efeito"],
-        "excecao_rosto": (f"sim ({len(args.referencias)} referência(s))"
-                          if getattr(args, "referencias", None) else "nao"),
+        "excecao_rosto": _descrever_excecao(args, marcacoes),
+        "area_sem_tarja": (f"sim ({len(areas)} área(s))" if areas else "nao"),
+        "quadros_com_rosto_na_area": est["quadros_com_area"],
+        "tarja_manual": (f"sim ({len(tarjas)} retângulo(s))" if tarjas else "nao"),
+        "quadros_com_tarja_manual": est["quadros_com_tarja_manual"],
         "quadros_com_rosto_sem_tarja": est["quadros_com_excecao"],
         "marca_dagua": (f"{args.marca_texto.strip()} ({args.marca_posicao}, {args.marca_tamanho}, "
                         f"{args.marca_opacidade}%)"
@@ -735,6 +846,15 @@ def tratar_e_registrar(video: Path, pasta_out: Path, args,
         "prazo_eliminacao_original": "",
     })
     return {"arquivo": final, **est}
+
+
+def _descrever_excecao(args, marcacoes) -> str:
+    partes = []
+    if getattr(args, "referencias", None):
+        partes.append(f"{len(args.referencias)} referência(s)")
+    if marcacoes:
+        partes.append(f"{len(marcacoes)} marcação(ões) manual(is)")
+    return f"sim ({', '.join(partes)})" if partes else "nao"
 
 
 def registrar(csv_path: Path, linha: dict) -> None:

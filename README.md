@@ -25,7 +25,10 @@ Dê dois cliques em **`abrir_app.bat`**. Na janela que abrir:
 2. Escolha como esconder os rostos (tarja preta, quadradinhos ou desfoque) e o formato.
 3. Escolha o que fazer com o som: remover, manter ou distorcer a voz.
 4. (Opcional) Em **Escolher rosto...**, clique no rosto de quem **não** deve ser tarjado (veja
-   [Rosto que não será tarjado](#rosto-que-não-será-tarjado)).
+   [Rosto que não será tarjado](#rosto-que-não-será-tarjado)), ou em **Área sem tarja...**
+   desenhe uma área em que nenhum rosto será tarjado (veja [Área sem tarja](#área-sem-tarja)).
+   Se algum rosto ficou sem tarja num teste, use **Tarja manual...** (veja
+   [Tarja manual](#tarja-manual)).
 5. (Opcional) Escreva o texto da **marca d'água** e escolha posição, tamanho e opacidade.
    O botão **Ver prévia...** mostra como ela vai ficar.
 6. Clique em **Tarjar vídeos** e acompanhe a barra de progresso.
@@ -132,12 +135,31 @@ O texto usado fica registrado no CSV.
 ### Rosto que não será tarjado
 
 É possível escolher o rosto de **um adulto que autorizou aparecer**, como a professora, para que
-ele fique sem tarja. Na janela, use **Escolher rosto...** e clique no rosto em um ou mais
-momentos do vídeo (ângulos diferentes ajudam). No terminal, use `--nao-tarjar foto.jpg`.
+ele fique sem tarja. Na janela, use **Escolher rosto...** e clique no rosto dessa pessoa em
+**vários momentos do vídeo**. No terminal, use `--nao-tarjar foto.jpg` (só reconhecimento).
 
-Como funciona: um modelo de reconhecimento facial (SFace, do OpenCV) compara cada rosto do vídeo
-com o escolhido, e cada rosto é **acompanhado quadro a quadro** (sem internet, sem serviço externo).
-A regra é **"na dúvida, tarja"**:
+Na janela de escolha:
+
+- **Zoom:** use os botões **−** e **+** ou **Ctrl + roda do mouse**. Para mover a imagem
+  ampliada, arraste com o botão direito ou use as barras de rolagem.
+- **Cada clique é uma marcação:** o rosto clicado fica sem tarja em todo o trecho em que o
+  programa consegue acompanhá-lo quadro a quadro **sem dúvida**, para trás e para frente.
+  Quando outro rosto chega perto, a imagem treme ou o detector perde o rosto, o trecho acaba e
+  o rosto volta a ser tarjado até o próximo trecho marcado. Por isso, clique na pessoa em
+  vários momentos. As marcações do quadro atual aparecem com moldura azul.
+- **Moldura verde:** rosto nítido. Além da marcação, ele vira referência para o reconhecimento
+  facial, que libera a pessoa também em outros trechos (veja abaixo).
+- **Moldura cinza tracejada:** rosto pequeno, borrado ou na borda (por exemplo, em vídeo de
+  baixa qualidade). Vale só a marcação manual: não há reconhecimento. **Use o zoom para ter
+  certeza de que clicou na pessoa certa**, porque o programa não tem como conferir.
+
+Num teste com vídeo de 240 pixels de largura e rostos de ~22 pixels, 4 cliques na mesma pessoa
+liberaram 223 quadros, e todos os rostos liberados eram dela. Nenhuma trilha trocou de pessoa no
+caminho. Com mais cliques, mais trechos são liberados.
+
+Como funciona o reconhecimento (rostos verdes): um modelo de reconhecimento facial (SFace, do
+OpenCV) compara cada rosto do vídeo com o escolhido, e cada rosto é **acompanhado quadro a
+quadro** (sem internet, sem serviço externo). A regra é **"na dúvida, tarja"**:
 
 1. **Reconhecimento:** um trecho só é liberado se, em pelo menos 3 quadros, o rosto estiver
    nítido e inteiro e for muito parecido com a referência (semelhança ≥ 0,5).
@@ -147,7 +169,8 @@ A regra é **"na dúvida, tarja"**:
    ou o detector perde o rosto e ele reaparece em outro ponto, o acompanhamento é interrompido.
 3. **Corte:** se no caminho aparece um rosto nítido que não se parece com a pessoa (um quadro com
    semelhança < 0,15, ou dois seguidos < 0,25), o acompanhamento é cortado ali.
-4. **Rostos pequenos** (no fundo da sala) nunca são liberados por acompanhamento.
+4. **Rostos pequenos** (no fundo da sala) nunca são liberados pelo reconhecimento; só por
+   marcação manual.
 
 Mesmo assim, a pessoa escolhida pode ganhar tarja em alguns momentos (mão no rosto, giro rápido,
 quando passa perto de outra pessoa). É o lado seguro do erro.
@@ -163,9 +186,55 @@ Cuidados:
   de outra pessoa parecer semelhante. Nos testes, com 4 referências, outros adultos chegaram a
   0,41 de semelhança (abaixo do limite de 0,5, mas mais perto).
 - Na revisão, confira com atenção os trechos em que a pessoa escolhida aparece perto de crianças.
-  O CSV registra quando a exceção foi usada e em quantos quadros.
+  O CSV registra quando a exceção foi usada, com quantas referências e marcações manuais.
+- **Marcação manual:** quem decide quem é a pessoa é quem clica. Um clique no rosto errado
+  deixa sem tarja o rosto errado. Confira as miniaturas antes de concluir.
 - O modelo (~37 MB) é baixado automaticamente na primeira vez para a pasta `modelos/`, que não
   vai para o repositório. O script confere a integridade do arquivo (hash SHA-256).
+
+### Área sem tarja
+
+Outra forma de deixar alguém sem tarja: em vez de escolher o rosto, **desenhar a área do vídeo**
+em que ele aparece. **Nenhum rosto com o centro dentro da área é tarjado**, no período escolhido.
+Não há reconhecimento facial nem acompanhamento: vale a área e o período.
+
+Na janela, clique em **Área sem tarja...** e:
+
+1. **Desenhe a área** segurando o botão esquerdo do mouse, como um laço. Ao soltar, a área é
+   criada e vale para o vídeo todo.
+2. **Defina o período:** mova o controle de tempo e clique em **Começa aqui** e **Termina aqui**.
+3. **Confira:** em cada momento, os rostos com moldura **verde** ficarão sem tarja e os com
+   moldura **vermelha** serão tarjados. Áreas fora do período aparecem tracejadas.
+4. Crie quantas áreas precisar (por exemplo, uma para cada trecho). Para apagar uma área,
+   selecione-a na lista e clique em **Remover área**.
+
+Funciona melhor com **câmera parada** (tripé), como a mesa da professora numa gravação de aula.
+Se a câmera se mexe, a pessoa sai da área: use áreas com períodos curtos.
+
+**Cuidado:** qualquer rosto dentro da área fica sem tarja, **inclusive o de uma criança que
+passar por ali**. Desenhe a área justa e confira esses trechos na revisão. O CSV registra quantas
+áreas foram usadas e em quantos quadros algum rosto ficou livre por estar dentro delas.
+
+## Tarja manual
+
+O detector pode não encontrar alguns rostos, principalmente **de perfil, de óculos, cobertos
+ou borrados**, e eles ficam sem tarja por alguns segundos. Para esses casos, desenhe um
+**retângulo que sempre recebe o efeito** (tarja, mosaico ou desfoque, o mesmo do resto do
+vídeo), haja rosto detectado ou não. É totalmente manual: nada de reconhecimento facial.
+
+Abra o vídeo **original** (não o já tarjado) e, na janela, clique em **Tarja manual...**:
+
+1. Vá até o momento em que o rosto aparece sem tarja. Rostos com **moldura cinza tracejada**
+   o programa já encontra e vai tarjar. O rosto **sem moldura** é o que precisa de tarja manual.
+2. **Desenhe o retângulo** sobre o rosto, arrastando com o botão esquerdo do mouse.
+3. **Defina o período** com **Começa aqui** e **Termina aqui**. Por padrão, o retângulo vale
+   para o vídeo todo.
+4. Se a pessoa se mexe nesse período, faça um retângulo um pouco maior ou vários retângulos em
+   sequência, cada um com o seu período.
+
+Tudo é processado numa passada só, junto com a exceção e a área sem tarja. Não processe o vídeo
+já tarjado de novo: a imagem perderia qualidade e a voz seria distorcida duas vezes. O CSV
+registra quantos retângulos foram usados e em quantos quadros.
 
 ## O que o script faz
 
@@ -188,6 +257,11 @@ Cuidados:
   mas não elimina, esse risco). **Todo vídeo precisa ser revisado quadro a quadro por uma
   segunda pessoa** antes de qualquer uso. No mpv, as teclas `,` e `.` voltam e avançam um quadro.
   Corrija as falhas manualmente no Kdenlive ou no Shotcut.
+- **Vídeo de baixa qualidade:** num teste com um vídeo reduzido para 240 pixels de largura, os
+  rostos principais continuaram cobertos. As falhas se concentraram nos trechos com a câmera em
+  movimento rápido e em rostos de perfil. Ampliar o vídeo ou aumentar a sensibilidade não
+  melhorou o resultado e espalhou tarjas por objetos. Nesses vídeos, a revisão manual é ainda
+  mais importante.
 - O guia recomenda **tarja sólida**. Desfoque leve e mosaico fino podem ser parcialmente revertidos.
   Se usar blur ou mosaico, mantenha a intensidade alta.
 - Tarjar o rosto não basta: confira também nomes em uniformes, crachás, cadernos e telas,
